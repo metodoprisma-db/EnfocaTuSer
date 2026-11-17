@@ -6,14 +6,16 @@ import {
   accountStorageKey,
   claimGuestRecord,
   completeGuestRecord,
-  readGuestState,
-  readScopedRecord,
+  guestStorageKey,
+  legacyClaimsForUser,
+  migrationStorageKey,
   writeGuestRecord,
   writeMigratedGuestRecord,
   writeMigratedRecord,
   writeScopedRecord,
 } from "@/lib/storage-scope";
 import type { AppData, UserProfile } from "@/types/app";
+import { validateAppData } from "@/lib/data-validation";
 
 function localDate() {
   const parts = new Intl.DateTimeFormat("en", {
@@ -68,94 +70,51 @@ export function createId() {
     return crypto.randomUUID();
   }
 
-  return "00000000-0000-4000-8000-" + Date.now().toString().padStart(12, "0").slice(-12);
+  throw new Error("Este navegador necesita un contexto seguro para generar identificadores únicos.");
 }
 
-function normalizeData(parsed: Partial<AppData> | null | undefined): AppData {
-  if (!parsed) return createEmptyData();
-  const defaultProfile = createDefaultProfile();
-  const parsedProfile = parsed.profile as Partial<UserProfile> | undefined;
+function normalizeData(parsed: unknown): AppData {
+  const result = validateAppData(parsed, createEmptyData(), { source: "legacy" });
+  if (!result.ok) {
+    throw new Error(`No pudimos leer los datos guardados (${result.issues[0]?.path ?? "data"}). Conservamos el original en este navegador para recuperarlo.`);
+  }
+  return result.data;
+}
 
-  return {
-    version: 2,
-    progress: Array.isArray(parsed.progress) ? parsed.progress : [],
-    practiceSessions: Array.isArray(parsed.practiceSessions)
-      ? parsed.practiceSessions
-      : [],
-    journalEntries: Array.isArray(parsed.journalEntries)
-      ? parsed.journalEntries
-      : [],
-    assessments: Array.isArray(parsed.assessments) ? parsed.assessments : [],
-    profile: {
-      ...defaultProfile,
-      ...(parsedProfile ?? {}),
-    },
-    lastCompassEmotion:
-      typeof parsed.lastCompassEmotion === "string"
-        ? parsed.lastCompassEmotion
-        : "Temor",
-    giftUnlockedAt:
-      typeof parsed.giftUnlockedAt === "string"
-        ? parsed.giftUnlockedAt
-        : null,
-    syncedUserIds: Array.isArray(parsed.syncedUserIds)
-      ? parsed.syncedUserIds.filter(
-          (userId): userId is string => typeof userId === "string",
-        )
-      : [],
-    sync: {
-      pendingJournalDeletes: Array.isArray(
-        parsed.sync?.pendingJournalDeletes,
-      )
-        ? parsed.sync.pendingJournalDeletes.filter(
-            (id): id is string => typeof id === "string",
-          )
-        : [],
-      pendingProgressDeletes: Array.isArray(
-        parsed.sync?.pendingProgressDeletes,
-      )
-        ? parsed.sync.pendingProgressDeletes.filter(
-            (entry) =>
-              Boolean(entry) &&
-              (entry.kind === "discovery" || entry.kind === "extra") &&
-              Number.isInteger(entry.itemIndex),
-          )
-        : [],
-      clearAll: parsed.sync?.clearAll === true,
-      profilePatch:
-        parsed.sync?.profilePatch && typeof parsed.sync.profilePatch === "object"
-          ? parsed.sync.profilePatch
-          : {},
-    },
-  };
+function readJsonRecord(key: string): unknown {
+  let raw: string | null;
+  try { raw = window.localStorage.getItem(key); }
+  catch { throw new Error("No pudimos leer el almacenamiento de este navegador. Tus datos existentes no se modificaron."); }
+  if (raw === null) return undefined;
+  try { return JSON.parse(raw) as unknown; }
+  catch { throw new Error("Hay datos guardados que no pudimos leer. Conservamos el original en este navegador para recuperarlo."); }
 }
 
 function readLegacyData() {
   if (typeof window === "undefined") return null;
-  try {
-    const raw =
-      window.localStorage.getItem(LOCAL_STORAGE_KEY) ??
-      window.localStorage.getItem(LEGACY_LOCAL_STORAGE_KEY);
-    return raw ? normalizeData(JSON.parse(raw) as Partial<AppData>) : null;
-  } catch {
-    return null;
-  }
+  const primary = readJsonRecord(LOCAL_STORAGE_KEY);
+  const stored = primary === undefined ? readJsonRecord(LEGACY_LOCAL_STORAGE_KEY) : primary;
+  return stored === undefined ? null : normalizeData(stored);
 }
 
 export function readGuestData(): AppData {
   if (typeof window === "undefined") return createEmptyData();
-  const state = readGuestState<Partial<AppData>>(
-    window.localStorage,
-  );
-  if (state?.active) return normalizeData(state.active);
-  if (state) return createEmptyData();
+  const stored = readJsonRecord(guestStorageKey());
+  if (stored !== undefined) {
+    if (!stored || typeof stored !== "object" || Array.isArray(stored)) throw new Error("El espacio invitado necesita revisión. Conservamos el original.");
+    if ("active" in stored && "claims" in stored && Array.isArray(stored.claims)) {
+      return stored.active === null ? createEmptyData() : normalizeData(stored.active);
+    }
+    if ("data" in stored && "claimedBy" in stored) return stored.claimedBy ? createEmptyData() : normalizeData(stored.data);
+    throw new Error("El espacio invitado tiene un formato no reconocido. Conservamos el original.");
+  }
 
   const legacy = readLegacyData();
   if (legacy && legacy.syncedUserIds.length === 0) {
     writeMigratedGuestRecord(
       window.localStorage,
       legacy,
-      [LOCAL_STORAGE_KEY, LEGACY_LOCAL_STORAGE_KEY],
+      [],
     );
     return legacy;
   }
@@ -164,13 +123,15 @@ export function readGuestData(): AppData {
 
 export function readUserData(userId: string): AppData {
   if (typeof window === "undefined") return createEmptyData();
-  const stored = readScopedRecord<Partial<AppData>>(
-    window.localStorage,
-    accountStorageKey(userId),
-  );
-  if (stored) return normalizeData(stored);
+  const stored = readJsonRecord(accountStorageKey(userId));
+  if (stored !== undefined) {
+    const data = normalizeData(stored);
+    if (data.syncedUserIds.some((identity) => identity !== userId)) throw new Error("La copia anterior contiene identidades distintas. Conservamos el original y no lo asignamos a esta cuenta.");
+    return data;
+  }
 
   const legacy = readLegacyData();
+  if (legacy && legacy.syncedUserIds.length > 1) throw new Error("La copia anterior contiene más de una identidad. Conservamos el original para revisión y no lo asignamos a ninguna cuenta.");
   if (
     legacy &&
     legacy.syncedUserIds.length === 1 &&
@@ -180,11 +141,19 @@ export function readUserData(userId: string): AppData {
       window.localStorage,
       accountStorageKey(userId),
       legacy,
-      [LOCAL_STORAGE_KEY, LEGACY_LOCAL_STORAGE_KEY],
+      [],
     );
     return legacy;
   }
   return createEmptyData();
+}
+
+/** Preserves all legacy source keys. Only the matching authenticated identity
+ * may archive these copies for review or an explicitly confirmed import. */
+export function readLegacyUserClaims(userId: string): AppData[] {
+  if (typeof window === "undefined" || !userId || userId === "guest") return [];
+  return legacyClaimsForUser(userId, readJsonRecord(guestStorageKey()), readJsonRecord(migrationStorageKey(userId)))
+    .map(normalizeData);
 }
 
 export function claimGuestDataForUser(userId: string) {
@@ -221,7 +190,7 @@ export function writeLocalData(data: AppData) {
   return writeScopedData(data, null);
 }
 
-export function exportLocalData(data: AppData) {
+export function exportLocalData(data: AppData, details: Record<string, unknown> = {}) {
   if (typeof window === "undefined") return;
 
   const blob = new Blob(
@@ -231,6 +200,7 @@ export function exportLocalData(data: AppData) {
           app: "Enfoca Tu Ser",
           exportedAt: new Date().toISOString(),
           data,
+          ...details,
         },
         null,
         2,
