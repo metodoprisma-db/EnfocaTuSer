@@ -5,12 +5,12 @@ import { isRestrictedInternalPilot } from "@/lib/internal-access";
 
 export const metadata: Metadata = { title: "Entrar" };
 
-export default async function LoginPage({ searchParams }: { searchParams: Promise<{ error?: string }> }) {
+export default async function LoginPage({ searchParams }: { searchParams: Promise<{ error?: string; reason?: string }> }) {
   const params = await searchParams;
   return (
     <AuthPage
       mode="login"
-      initialError={params.error ?? ""}
+      initialError={params.error ?? (params.reason === "local-cleanup" ? "local_cleanup" : params.reason === "session" ? "session_expired" : "")}
       restrictedAccess={isRestrictedInternalPilot(process.env.ENFOCA_INTERNAL_ACCESS_MODE)}
     />
   );

@@ -5,12 +5,12 @@ import { ArrowRight, CalendarHeart } from "lucide-react";
 
 import { useAppState } from "@/context/app-state";
 import { membershipOffer } from "@/data/membership-offer";
-import { HAS_MEMBERSHIP_CHECKOUT, MEMBERSHIP_CHECKOUT_URL } from "@/lib/constants";
+import { BETA_MODE, HAS_MEMBERSHIP_CHECKOUT, MEMBERSHIP_CHECKOUT_URL } from "@/lib/constants";
 import { formatLocalMoment } from "@/components/integration-invitation";
 
 export function ContinuationInvitation() {
   const { state, meta } = useAppState();
-  if (!state.user || state.data.profile.planType !== "trial") return null;
+  if (BETA_MODE || !state.user || state.data.profile.planType !== "trial") return null;
 
   const accessUntil = state.data.profile.accessUntil;
   const accessTimestamp = accessUntil ? Date.parse(accessUntil) : NaN;

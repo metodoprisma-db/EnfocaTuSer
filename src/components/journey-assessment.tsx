@@ -1,11 +1,13 @@
 "use client";
 
-import { useState, type FormEvent } from "react";
-import { BookHeart, CalendarDays, Check, Footprints, Info, Repeat2, Sparkles } from "lucide-react";
+import { useRef, useState, type FormEvent } from "react";
+import { BookHeart, CalendarDays, Check, Download, Footprints, Info, Repeat2, Sparkles } from "lucide-react";
 
 import { useAppState } from "@/context/app-state";
 import { ASSESSMENT_INDICATORS, compareAssessments, type AssessmentScoreKey } from "@/lib/assessment";
 import type { AssessmentStage } from "@/types/app";
+import { useDeviceDraft } from "@/components/use-device-draft";
+import { conserveDraft, downloadDraft } from "@/lib/draft-io";
 
 const indicators = ASSESSMENT_INDICATORS;
 type Scores = Record<AssessmentScoreKey, number | null>;
@@ -16,27 +18,59 @@ const emptyScores: Scores = {
   clarityScore: null,
   peaceScore: null,
 };
+const emptyAssessmentDraft = JSON.stringify({ scores: emptyScores, reflectionNote: "" });
+
+function parseAssessmentDraft(raw: string) {
+  try {
+    const value = JSON.parse(raw) as { scores?: Partial<Scores>; reflectionNote?: unknown };
+    const scores = { ...emptyScores };
+    for (const { key } of indicators) {
+      const score = value.scores?.[key];
+      if (typeof score === "number" && Number.isInteger(score) && score >= 1 && score <= 10) scores[key] = score;
+    }
+    return { scores, reflectionNote: typeof value.reflectionNote === "string" ? value.reflectionNote : "" };
+  } catch {
+    return { scores: emptyScores, reflectionNote: "" };
+  }
+}
 
 export function JourneyAssessment({ stage }: { stage: AssessmentStage }) {
-  const { actions } = useAppState();
-  const [scores, setScores] = useState<Scores>(emptyScores);
-  const [reflectionNote, setReflectionNote] = useState("");
+  const { actions, state } = useAppState();
+  const draft = useDeviceDraft(`enfoca-tu-ser:assessment-draft:${state.user?.id ?? "guest"}:${stage}`, emptyAssessmentDraft);
+  const { scores, reflectionNote } = parseAssessmentDraft(draft.value);
+  const setScores = (next: Scores) => draft.update(JSON.stringify({ scores: next, reflectionNote }));
+  const setReflectionNote = (next: string) => draft.update(JSON.stringify({ scores, reflectionNote: next }));
   const [saved, setSaved] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const savingRef = useRef(false);
+  const [saveError, setSaveError] = useState("");
   const isInitial = stage === "initial";
   const complete = indicators.every(({ key }) => scores[key] !== null);
 
-  const submit = (event: FormEvent<HTMLFormElement>) => {
+  const submit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    if (!complete) return;
-    actions.saveAssessment({
+    if (!complete || savingRef.current || !draft.ready) return;
+    if (reflectionNote.length > 20000) {
+      setSaveError("La frase admite hasta 20.000 caracteres. Puedes descargar el borrador completo antes de acortarlo.");
+      return;
+    }
+    savingRef.current = true;
+    setSaving(true);
+    const result = await conserveDraft(() => actions.saveAssessment({
       stage,
       calmScore: scores.calmScore as number,
       selfKindnessScore: scores.selfKindnessScore as number,
       clarityScore: scores.clarityScore as number,
       peaceScore: scores.peaceScore as number,
       reflectionNote,
-    });
-    setSaved(true);
+    }), () => draft.clear(draft.value));
+    if (!draft.isCurrent()) { savingRef.current = false; setSaving(false); return; }
+    setSaved(result.saved);
+    setSaveError(result.saved
+      ? result.draftRemoved ? "" : "Tus respuestas se guardaron, pero no pudimos retirar el borrador del dispositivo."
+      : "No pudimos conservar tus respuestas. Siguen aquí para reintentar. Puedes descargar una copia antes de salir.");
+    savingRef.current = false;
+    setSaving(false);
   };
 
   if (saved) {
@@ -51,6 +85,8 @@ export function JourneyAssessment({ stage }: { stage: AssessmentStage }) {
               ? "Al terminar los quince descubrimientos volverás a responder estas cuatro preguntas."
               : "Ahora puedes ver qué elegiste al empezar y qué elegiste hoy."}
           </p>
+          <p className="helper-text">Guardadas en este dispositivo. El estado de sincronización indica si llegaron a tu cuenta.</p>
+          {saveError ? <p className="helper-text" role="status">{saveError}</p> : null}
         </div>
       </section>
     );
@@ -88,9 +124,10 @@ export function JourneyAssessment({ stage }: { stage: AssessmentStage }) {
                       name={`${stage}-${indicator.key}`}
                       value={value}
                       checked={scores[indicator.key] === value}
+                      disabled={!draft.ready || saving}
                       aria-label={`${value} de 10`}
                       aria-describedby={endpointsId}
-                      onChange={() => setScores((current) => ({ ...current, [indicator.key]: value }))}
+                      onChange={() => setScores({ ...scores, [indicator.key]: value })}
                     />
                     <span aria-hidden="true">{value}</span>
                   </label>
@@ -108,14 +145,19 @@ export function JourneyAssessment({ stage }: { stage: AssessmentStage }) {
           <textarea
             id={`${stage}-reflection`}
             value={reflectionNote}
+            maxLength={20000}
+            disabled={!draft.ready || saving}
             onChange={(event) => setReflectionNote(event.target.value)}
             placeholder="Hoy me siento..."
           />
         </div>
         {!complete ? <p className="form-guidance"><Info size={16} /> El botón se habilitará cuando elijas un número en las cuatro preguntas. La frase escrita es opcional.</p> : null}
-        <button className="button button-primary" type="submit" disabled={!complete}>
+        <button className="button button-primary" type="submit" disabled={!draft.ready || !complete || saving}>
           <Footprints size={18} /> {isInitial ? "Conservar mis respuestas y abrir el primer paso" : "Conservar mi fotografía final"}
         </button>
+        {draft.value !== emptyAssessmentDraft ? <p className="draft-status" role="status">{draft.durable ? draft.conflicted ? "Otra pestaña cambió las respuestas. Conservamos tu versión por separado; se incluirá en la exportación." : "Borrador guardado en este dispositivo" : "Las respuestas solo están en pantalla. No pudimos guardar el borrador; descárgalo antes de salir."}</p> : null}
+        {saveError ? <p className="helper-text" role="status">{saveError}</p> : null}
+        {draft.value !== emptyAssessmentDraft ? <button className="button button-quiet" type="button" onClick={() => downloadDraft(JSON.stringify({ scores, reflectionNote }, null, 2))}><Download size={16} /> Descargar este borrador</button> : null}
       </form>
     </section>
   );

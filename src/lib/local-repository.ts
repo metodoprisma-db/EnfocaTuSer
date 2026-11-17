@@ -23,6 +23,9 @@ function checked(record: unknown, seed: AppData, identity?: string): LocalRecord
   }
   const validation = validateAppData(record.data, seed, {source: "stored"});
   if (!validation.ok) throw new Error("La copia local necesita revisión. No se ha reemplazado ni eliminado.");
+  if (record.identity !== "guest" && validation.data.syncedUserIds.some((owner) => owner !== record.identity)) {
+    throw new Error("La copia contiene otra identidad. Conservamos el original sin mezclar cuentas.");
+  }
   if (record.recovery !== null && !validateAppData(record.recovery, seed, {source: "stored"}).ok) {
     throw new Error("La copia de recuperación necesita revisión. Se conserva el original.");
   }

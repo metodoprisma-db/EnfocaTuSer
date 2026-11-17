@@ -31,13 +31,15 @@ export function AvailabilityNotice() {
       };
     }
     const key = `enfoca-tu-ser:unlock-notice:${nextIndex}`;
-    if (window.sessionStorage.getItem(key)) {
+    let shown = false;
+    try { shown = Boolean(window.sessionStorage.getItem(key)); } catch {}
+    if (shown) {
       updateVisibility(false);
       return () => {
         active = false;
       };
     }
-    window.sessionStorage.setItem(key, "shown");
+    try { window.sessionStorage.setItem(key, "shown"); } catch {}
     updateVisibility(true);
 
     if (
@@ -52,7 +54,7 @@ export function AvailabilityNotice() {
           badge: "/icon-192.png",
           tag: `discovery-${nextIndex + 1}`,
         }),
-      );
+      ).catch(() => {});
     }
     return () => {
       active = false;
@@ -105,7 +107,7 @@ export function NotificationPreferences() {
         <span className="eyebrow"><Bell size={15} /> Avisos de la aplicación</span>
         <h2 id="notification-title">Un aviso cuando puedas abrir el siguiente paso</h2>
         <p>
-          En Mi espacio puedes ver cuándo se abre el próximo descubrimiento. Si quieres, activa también un aviso en este dispositivo. El aviso no incluye tus notas.
+          En Mi espacio puedes ver cuándo se abre el próximo descubrimiento. Si quieres, activa también un aviso en este dispositivo. El aviso no incluye tus notas y requiere que la aplicación siga abierta. No hay avisos programados con la aplicación cerrada.
         </p>
       </div>
       <label className="preference-toggle">
@@ -120,7 +122,7 @@ export function NotificationPreferences() {
         </span>
       </label>
       {permission === "granted" ? (
-        <p className="permission-status"><Check size={16} /> El permiso está activo. Durante el piloto, este aviso requiere que la aplicación siga abierta.</p>
+        <p className="permission-status"><Check size={16} /> El permiso está activo. Durante la beta, este aviso requiere que la aplicación siga abierta.</p>
       ) : permission === "denied" ? (
         <p className="permission-status"><Info size={16} /> El navegador bloqueó los avisos del dispositivo. Los avisos dentro de la aplicación siguen disponibles.</p>
       ) : permission === "default" ? (

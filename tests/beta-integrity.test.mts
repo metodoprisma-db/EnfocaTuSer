@@ -26,6 +26,13 @@ test("dos pestañas conservan ambas notas y la outbox en una sola transacción",
   assert.equal((await readSpace(id(), seed)).data.journalEntries.length, 0);
 });
 
+test("una copia atribuida a B no puede inicializar el espacio de A", async () => {
+  const a = id(), b = id(), seed = empty();
+  const other = {...seed, syncedUserIds: [b], journalEntries: [note("privada B")]};
+  await assert.rejects(transactSpace(a, other, (record) => record), /otra identidad/);
+  assert.equal((await readSpace(a, seed)).data.journalEntries.length, 0);
+});
+
 test("un fallo de storage aborta contenido y operaciones sin confirmar guardado", async () => {
   const seed = empty(), identity = id();
   const original = IDBObjectStore.prototype.put;

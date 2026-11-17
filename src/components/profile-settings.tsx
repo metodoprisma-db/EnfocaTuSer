@@ -1,8 +1,9 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Clock3, MapPin, Settings2, X } from "lucide-react";
 
+import { useModalFocus } from "@/components/use-modal-focus";
 import { useAppState } from "@/context/app-state";
 import { TIMEZONE_PROMPT_STORAGE_KEY } from "@/lib/constants";
 
@@ -28,6 +29,7 @@ function friendlyTimezone(timezone: string) {
 
 export function ProfileSettings() {
   const { state, actions } = useAppState();
+  const modalRef = useRef<HTMLElement>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [timezonePromptDismissed, setTimezonePromptDismissed] = useState(() => {
     try {
@@ -49,6 +51,8 @@ export function ProfileSettings() {
       !timezonePromptDismissed &&
       state.data.profile.timezone !== currentDetectedTimezone,
   );
+
+  useModalFocus(modalRef, settingsOpen || timezonePromptOpen);
 
   const timezones = useMemo(() => {
     const intlWithZones = Intl as typeof Intl & {
@@ -122,9 +126,9 @@ export function ProfileSettings() {
         <Settings2 size={17} /> Ajustes
       </button>
 
-      {timezonePromptOpen ? (
+      {timezonePromptOpen && !settingsOpen ? (
         <div className="modal-backdrop" role="presentation">
-          <section className="modal-card timezone-modal" role="dialog" aria-modal="true" aria-labelledby="timezone-prompt-title">
+          <section ref={modalRef} className="modal-card timezone-modal" role="dialog" aria-modal="true" aria-labelledby="timezone-prompt-title">
             <span className="modal-icon"><MapPin size={24} /></span>
             <span className="eyebrow">El horario de la aplicación</span>
             <h2 id="timezone-prompt-title">Tu dispositivo muestra otra zona horaria</h2>
@@ -154,7 +158,7 @@ export function ProfileSettings() {
 
       {settingsOpen ? (
         <div className="modal-backdrop" role="presentation">
-          <section className="modal-card" role="dialog" aria-modal="true" aria-labelledby="profile-settings-title">
+          <section ref={modalRef} className="modal-card" role="dialog" aria-modal="true" aria-labelledby="profile-settings-title">
             <button className="modal-close" type="button" aria-label="Cerrar ajustes" onClick={() => setSettingsOpen(false)}>
               <X size={20} />
             </button>

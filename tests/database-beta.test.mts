@@ -50,8 +50,8 @@ test("protocolo SQL de beta y permisos con identidades sintéticas aisladas", as
     try { return await callback(); } finally { await db.exec("reset role"); }
   }
   const status = async () => (await db.query("select public.beta_sync_status($1) as result",[userA])).rows[0].result;
-  const apply = async (operations: object[], epoch: number) => (await db.query(
-    "select public.beta_apply_operations($1::jsonb,$2::bigint,$3::uuid) as result", [JSON.stringify(operations),epoch,userA],
+  const apply = async (operations: object[], epoch: number, owner = userA) => (await db.query(
+    "select public.beta_apply_operations($1::jsonb,$2::bigint,$3::uuid) as result", [JSON.stringify(operations),epoch,owner],
   )).rows[0].result;
 
   try {
@@ -219,6 +219,9 @@ test("protocolo SQL de beta y permisos con identidades sintéticas aisladas", as
     });
     await t.test("eliminar cuenta exige confirmación y elimina Auth/perfil/contenido y sesiones", async () => {
       await asUser(userB,sessionB,async () => {
+        const practice = {id: id(), feeling: "Paz", situation: "", bodyPlace: "", thoughtsReleased: [], intensityBefore: 1, intensityAfter: 1, releaseNote: "Pausa sintética vinculada", createdAt: "2026-11-17T12:00:00Z"};
+        const linked = {...note(), entryType: "practice", practiceSessionId: practice.id};
+        await apply([operation("putPractice", practice), operation("putJournal", linked)], 0, userB);
         await assert.rejects(db.query("select public.delete_my_account('ELIMINAR MI CUENTA',$1)",[userA]), /cuenta cambió/i);
         await assert.rejects(db.query("select public.delete_my_account('incorrecto',$1)",[userB]), /ELIMINAR MI CUENTA/i);
         await db.query("select public.delete_my_account('ELIMINAR MI CUENTA',$1)",[userB]);
@@ -226,6 +229,7 @@ test("protocolo SQL de beta y permisos con identidades sintéticas aisladas", as
       assert.equal((await db.query("select * from auth.users where id=$1",[userB])).rows.length,0);
       assert.equal((await db.query("select * from public.profiles where id=$1",[userB])).rows.length,0);
       assert.equal((await db.query("select * from public.practice_sessions where user_id=$1",[userB])).rows.length,0);
+      assert.equal((await db.query("select * from public.journal_entries where user_id=$1",[userB])).rows.length,0);
       await asUser(userB,sessionB,async () => { await assert.rejects(status(), /sesión venció/i); });
     });
   } finally { await db.close(); }

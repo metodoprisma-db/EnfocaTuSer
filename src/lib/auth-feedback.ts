@@ -1,4 +1,4 @@
-export type AuthOperation = "sign_in" | "sign_up";
+export type AuthOperation = "sign_in" | "sign_up" | "recovery" | "update_password" | "resend";
 
 export interface AuthErrorLike {
   code?: string;
@@ -26,12 +26,22 @@ export function authRouteFeedback(code: string | undefined): AuthFeedback | null
       };
     case "session_required":
       return {
-        message: "Entra con tu cuenta autorizada para abrir el piloto interno.",
+        message: "Inicia sesión para volver a tu espacio. Tus datos pendientes siguen separados en este navegador.",
         diagnosticCode: "ACCESS-SESSION-REQUIRED",
+      };
+    case "session_expired":
+      return {
+        message: "Tu sesión terminó o no pudo verificarse. Vuelve a entrar con la misma cuenta para recuperar tus datos pendientes.",
+        diagnosticCode: "AUTH-SESSION-EXPIRED",
+      };
+    case "local_cleanup":
+      return {
+        message: "Tu cuenta se eliminó del servicio, pero no pudimos retirar todas sus copias de este navegador. Antes de borrar los datos del sitio, descarga lo pendiente de otras cuentas que uses aquí. Usa un perfil propio del navegador en dispositivos compartidos.",
+        diagnosticCode: "ACCOUNT-DELETED-LOCAL-CLEANUP-PENDING",
       };
     case "auth":
       return {
-        message: "El enlace de acceso no pudo confirmarse o ya venció. Solicita uno nuevo desde el registro.",
+        message: "El enlace no pudo confirmarse o ya venció. Puedes reenviar la confirmación o solicitar otro enlace de recuperación.",
         diagnosticCode: "AUTH-CALLBACK-FAILED",
       };
     default:
@@ -76,6 +86,8 @@ function messageForCode(code: string, operation: AuthOperation) {
     case "unexpected_failure":
       return "El servicio de acceso encontró una dificultad. Puedes volver a intentarlo más tarde o compartir esta referencia con el equipo para recibir ayuda.";
     default:
+      if (operation === "recovery" || operation === "resend") return "No pudimos enviar el enlace. Espera unos minutos y vuelve a intentarlo, o consulta al equipo con esta referencia.";
+      if (operation === "update_password") return "No pudimos actualizar la contraseña. Solicita un nuevo enlace de recuperación y vuelve a intentarlo.";
       return operation === "sign_in"
         ? "No pudimos abrir tu espacio. Revisa los datos y comparte la referencia con el equipo si vuelve a ocurrir."
         : "No pudimos crear la cuenta. Comparte la referencia con el equipo para revisar la configuración de acceso.";
@@ -88,7 +100,7 @@ export function authErrorFeedback(
 ): AuthFeedback {
   const rawCode = error.code?.trim() ||
     (/fetch|network/i.test(error.message ?? "") ? "network_error" : "unknown");
-  const operationCode = operation === "sign_in" ? "SIGN-IN" : "SIGN-UP";
+  const operationCode = diagnosticSegment(operation);
   const errorCode = diagnosticSegment(rawCode) || "UNKNOWN";
   const statusCode = Number.isInteger(error.status) ? `-${error.status}` : "";
 

@@ -9,7 +9,7 @@ export function AuthPage({
   initialError,
   restrictedAccess = false,
 }: {
-  mode: "login" | "register";
+  mode: "login" | "register" | "recovery" | "update";
   initialError?: string;
   restrictedAccess?: boolean;
 }) {

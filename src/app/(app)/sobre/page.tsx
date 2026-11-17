@@ -2,7 +2,7 @@ import type { Metadata } from "next";
 import Image from "next/image";
 import { HeartHandshake, ShieldCheck } from "lucide-react";
 
-import { ASSETS } from "@/lib/constants";
+import { ASSETS, BETA_MODE } from "@/lib/constants";
 import { membershipOffer } from "@/data/membership-offer";
 
 export const metadata: Metadata = { title: "Sobre este camino" };
@@ -42,10 +42,10 @@ export default function SobrePage() {
       </section>
 
       <section className="section surface-card">
-        <span className="eyebrow">Prueba los ejercicios y decide si quieres seguir</span>
-        <h2>{membershipOffer.trialLabel} para conocer la aplicación</h2>
-        <p>{membershipOffer.continuation} Puedes revisar las condiciones en la página de pago antes de elegir.</p>
-        <p>Los quince descubrimientos se abren en orden, con una espera entre uno y otro. Puedes dedicarles más tiempo que los días de prueba. Al completar el quinto, podrás coordinar una charla de 30 minutos con Clarissa y Scarlett para contarnos cómo te va y hacer preguntas.</p>
+        <span className="eyebrow">{BETA_MODE ? "Beta externa" : "Prueba los ejercicios y decide si quieres seguir"}</span>
+        <h2>{BETA_MODE ? "Conoce la aplicación a tu ritmo" : `${membershipOffer.trialLabel} para conocer la aplicación`}</h2>
+        <p>{BETA_MODE ? "Esta beta no activa cobros ni suscripciones. Puedes conocer los ejercicios y conservar tu recorrido." : `${membershipOffer.continuation} Puedes revisar las condiciones en la página de pago antes de elegir.`}</p>
+        <p>Los quince descubrimientos se abren en orden, con una espera entre uno y otro. Puedes dedicarles el tiempo que necesites. Al completar el quinto, podrás coordinar una charla de 30 minutos con Clarissa y Scarlett para contarnos cómo te va y hacer preguntas.</p>
       </section>
 
       <section className="section" aria-labelledby="ethics-title">

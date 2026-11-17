@@ -1,10 +1,10 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
 import test from "node:test";
 
 import { ASSESSMENT_INDICATORS, compareAssessments, isValidAssessment } from "../src/lib/assessment.ts";
 import { journalDraftKey, lessonDraftKey, parseJournalDraft } from "../src/lib/draft-storage.ts";
 import { allCatalogItems, discoveries } from "../src/data/catalog.ts";
+import { accessDestination } from "../src/lib/session-policy.ts";
 
 function assessment(stage: "initial" | "final", values: [number, number, number, number]) {
   return {
@@ -49,14 +49,11 @@ test("cada ejercicio conserva la guía necesaria aunque su explicación sea brev
   }
 });
 
-test("el acceso invitado permanece visible aunque la nube esté configurada", () => {
-  const authForm = readFileSync(
-    new URL("../src/components/auth/auth-form.tsx", import.meta.url),
-    "utf8",
-  );
-  assert.match(authForm, /Continuar como invitada/);
-  assert.match(authForm, /!restrictedAccess \? \(/);
-  assert.doesNotMatch(authForm, /signInWithOAuth/);
+test("el acceso invitado explícito permite recorrer sin una cuenta de nube", () => {
+  assert.equal(accessDestination("/camino", false, false), "/login");
+  assert.equal(accessDestination("/camino", false, true), null);
+  assert.equal(accessDestination("/diario", false, true), null);
+  assert.equal(accessDestination("/auth/actualizar-contrasena", false, true), "/login");
 });
 
 test("la comparación usa exactamente los mismos cuatro indicadores", () => {
