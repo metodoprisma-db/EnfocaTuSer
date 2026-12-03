@@ -1,72 +1,63 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import { Download, FileHeart, LoaderCircle, Save, Trash2 } from "lucide-react";
 
 import { useAppState } from "@/context/app-state";
 import { journalDraftKey, parseJournalDraft } from "@/lib/draft-storage";
+import { conserveDraft, downloadDraft } from "@/lib/draft-io";
+import { useDeviceDraft } from "@/components/use-device-draft";
+
+const emptyDraft = JSON.stringify({ title: "", content: "" });
 
 export function JournalView() {
   const { actions, meta, state } = useAppState();
-  const [title, setTitle] = useState("");
-  const [content, setContent] = useState("");
   const [loading, setLoading] = useState(false);
-  const [loadedDraftKey, setLoadedDraftKey] = useState<string | null>(null);
+  const [saving, setSaving] = useState(false);
+  const [message, setMessage] = useState("");
+  const savingRef = useRef(false);
   const draftKey = useMemo(
     () => journalDraftKey(state.user?.id),
     [state.user?.id],
   );
+  const draft = useDeviceDraft(draftKey, emptyDraft);
+  const { title, content } = parseJournalDraft(draft.value);
+  const setTitle = (value: string) => { draft.update(JSON.stringify({ title: value, content })); setMessage(""); };
+  const setContent = (value: string) => { draft.update(JSON.stringify({ title, content: value })); setMessage(""); };
 
-  useEffect(() => {
-    let active = true;
-    queueMicrotask(() => {
-      if (!active) return;
-      const stored = parseJournalDraft(window.localStorage.getItem(draftKey));
-      setTitle(stored.title);
-      setContent(stored.content);
-      setLoadedDraftKey(draftKey);
-    });
-    return () => {
-      active = false;
-    };
-  }, [draftKey]);
-
-  useEffect(() => {
-    if (loadedDraftKey !== draftKey) return;
-    if (title || content) window.localStorage.setItem(draftKey, JSON.stringify({ title, content }));
-    else window.localStorage.removeItem(draftKey);
-  }, [content, draftKey, loadedDraftKey, title]);
-
-  useEffect(() => {
-    if (!title.trim() && !content.trim()) return;
-    const protectDraft = (event: BeforeUnloadEvent) => event.preventDefault();
-    window.addEventListener("beforeunload", protectDraft);
-    return () => window.removeEventListener("beforeunload", protectDraft);
-  }, [content, title]);
-
-  const save = () => {
+  const save = async () => {
     const cleanContent = content.trim();
-    if (!cleanContent) return;
-    actions.addJournalEntry({
-      entryType: "free",
-      title: title.trim() || "Una nota para mí",
-      content: cleanContent,
-    });
-    setTitle("");
-    setContent("");
-    window.localStorage.removeItem(draftKey);
+    if (!cleanContent || savingRef.current || !draft.ready) return;
+    if (cleanContent.length > 20000 || title.length > 200) {
+      setMessage("La nota admite hasta 20.000 caracteres y el título hasta 200. Puedes descargar el texto completo antes de acortarlo.");
+      return;
+    }
+    savingRef.current = true;
+    setSaving(true);
+    const result = await conserveDraft(() => actions.addJournalEntry({
+      entryType: "free", title: title.trim() || "Una nota para mí", content: cleanContent,
+    }), () => draft.clear(draft.value));
+    if (!draft.isCurrent()) { savingRef.current = false; setSaving(false); return; }
+    setMessage(result.saved
+      ? result.draftRemoved ? "Tu nota está guardada en este dispositivo. El estado de sincronización indica si llegó a tu cuenta." : "Tu nota se guardó, pero no pudimos retirar el borrador. Descarga una copia antes de volver a guardarlo."
+      : "No pudimos conservar la nota. Tu texto sigue aquí; puedes reintentar o descargarlo antes de salir.");
+    savingRef.current = false;
+    setSaving(false);
   };
 
   const clearAll = async () => {
     const confirmation = window.prompt(
-      "Esta acción borrará el progreso, las prácticas, las evaluaciones y todas las notas de esta cuenta. No se puede deshacer. Escribe BORRAR para confirmar.",
+      "Esta acción borrará el progreso, las prácticas, las evaluaciones y las notas. Se borran los campos personales del perfil y los borradores de este navegador. La cuenta y su acceso se conservan. No elimina la cuenta. Escribe BORRAR para confirmar.",
     );
-    if (confirmation === "BORRAR") await actions.clearData();
+    if (confirmation === "BORRAR") {
+      try { await actions.clearData(); setMessage("El contenido personal se borró. Tu cuenta se conserva."); }
+      catch (error) { setMessage(error instanceof Error ? error.message : "No pudimos completar el borrado."); }
+    }
   };
 
-  const deleteEntry = (id: string, entryTitle: string) => {
-    if (window.confirm(`¿Borrar “${entryTitle}”? Esta nota no podrá recuperarse.`)) {
-      actions.deleteJournalEntry(id);
+  const deleteEntry = async (id: string, entryTitle: string) => {
+    if (window.confirm(`¿Borrar “${entryTitle}” y su pausa asociada, si corresponde? El estado de sincronización indica cuándo el borrado llega a tu cuenta.`)) {
+      if (!await actions.deleteJournalEntry(id)) setMessage("No pudimos conservar el borrado en este navegador. La nota sigue disponible; puedes reintentar.");
     }
   };
 
@@ -84,19 +75,21 @@ export function JournalView() {
         <p className="helper-text">Puedes empezar con «Hoy me siento...» o «Quiero recordar...». Después pulsa «Conservar en Mi diario» para leer tu nota en la lista.</p>
         <div className="field">
           <label htmlFor="journal-title">Título (opcional)</label>
-          <input id="journal-title" value={title} onChange={(event) => setTitle(event.target.value)} placeholder="Algo que deseo recordar" />
+          <input id="journal-title" value={title} maxLength={200} disabled={!draft.ready || saving} onChange={(event) => setTitle(event.target.value)} placeholder="Algo que deseo recordar" />
         </div>
         <div className="field">
           <label htmlFor="journal-content">Tu nota</label>
-          <textarea id="journal-content" value={content} onChange={(event) => setContent(event.target.value)} placeholder="Hoy me siento... / Quiero recordar..." />
+          <textarea id="journal-content" value={content} maxLength={20000} disabled={!draft.ready || saving} onChange={(event) => setContent(event.target.value)} placeholder="Hoy me siento... / Quiero recordar..." />
         </div>
-        <button className="button button-primary" style={{ width: "100%", marginTop: 18 }} type="button" onClick={save} disabled={!content.trim()}>
-          <Save size={17} /> Conservar en Mi diario
+        <button className="button button-primary" style={{ width: "100%", marginTop: 18 }} type="button" onClick={save} disabled={!draft.ready || !content.trim() || saving}>
+          <Save size={17} /> {saving ? "Conservando..." : "Conservar en Mi diario"}
         </button>
-        {title.trim() || content.trim() ? <p className="draft-status">Borrador guardado en este dispositivo</p> : null}
+        {title.trim() || content.trim() ? <p className="draft-status" role="status">{draft.durable ? draft.conflicted ? "Otra pestaña cambió este borrador. Conservamos tu versión por separado en este dispositivo; también se incluirá en la exportación." : "Borrador guardado en este dispositivo" : "El borrador solo está en pantalla: no pudimos guardarlo en este dispositivo. Descárgalo antes de salir."}</p> : null}
+        {message ? <p role="status" className="helper-text">{message}</p> : null}
+        {title.trim() || content.trim() ? <button className="button button-quiet" type="button" onClick={() => downloadDraft(`${title}\n\n${content}`)}><Download size={16} /> Descargar este borrador</button> : null}
         <div className="button-row">
-          <button className="button button-secondary" type="button" onClick={actions.exportData}><Download size={16} /> Descargar una copia de mi diario</button>
-          <button className="button button-danger" type="button" onClick={clearAll}><Trash2 size={16} /> Borrar todos mis datos</button>
+          <button className="button button-secondary" type="button" onClick={() => void actions.exportData().catch((error: unknown) => setMessage(error instanceof Error ? error.message : "No pudimos completar la exportación."))}><Download size={16} /> Descargar una copia de mi diario</button>
+          <button className="button button-danger" type="button" onClick={clearAll}><Trash2 size={16} /> Borrar contenido personal</button>
         </div>
         <p className="helper-text">Al pulsar «Descargar», se guardará un archivo con tus notas en este dispositivo. El formato se llama JSON. También puedes seguir leyendo tus notas aquí.</p>
       </aside>

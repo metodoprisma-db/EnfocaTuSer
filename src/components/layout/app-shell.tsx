@@ -17,6 +17,7 @@ import {
 import { useAppState } from "@/context/app-state";
 import { ASSETS } from "@/lib/constants";
 import { MembershipTransition } from "@/components/membership-transition";
+import { BetaDataControls } from "@/components/beta-data-controls";
 import { ProfileSettings } from "@/components/profile-settings";
 import { PwaRegistration } from "@/components/pwa-registration";
 
@@ -57,6 +58,8 @@ export function AppShell({ children }: { children: React.ReactNode }) {
         <div>
           <div className="loading-mark" />
           <p>Preparando tu espacio...</p>
+          {state.message ? <p role="status">{state.message}</p> : null}
+          {state.message ? <Link href="/login">Volver a iniciar sesión</Link> : null}
         </div>
       </div>
     );
@@ -75,7 +78,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
           <p style={{ marginBottom: 10, fontSize: ".88rem" }}>
             {meta.stats.discoveriesCompleted} de 15 descubrimientos
           </p>
-          <div className="progress-track" aria-label={`${percentage}% del camino recorrido`}>
+          <div className="progress-track" role="progressbar" aria-valuemin={0} aria-valuemax={100} aria-valuenow={percentage} aria-label={`${percentage}% del camino recorrido`}>
             <div className="progress-fill" style={{ width: `${percentage}%` }} />
           </div>
         </div>
@@ -112,6 +115,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
             <Link className="auth-link" href="/login"><LogIn size={17} /> Entrar a mi cuenta</Link>
           )}
         </div>
+        <BetaDataControls />
         {meta.accessExpired ? <MembershipTransition /> : children}
       </main>
 

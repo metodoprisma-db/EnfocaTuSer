@@ -24,7 +24,7 @@ export const GIFT_CHAT_URL =
   "https://calendly.com/enfoca-tu-ser/charla-cercana";
 
 export const SUPPORT_URL =
-  process.env.NEXT_PUBLIC_SUPPORT_URL?.trim() || GIFT_CHAT_URL;
+  process.env.NEXT_PUBLIC_SUPPORT_URL?.trim() || "";
 
 export const MEMBERSHIP_CHECKOUT_URL =
   process.env.NEXT_PUBLIC_MEMBERSHIP_CHECKOUT_URL?.trim() || SUPPORT_URL;
@@ -33,7 +33,10 @@ export const HAS_MEMBERSHIP_CHECKOUT = Boolean(
   process.env.NEXT_PUBLIC_MEMBERSHIP_CHECKOUT_URL?.trim(),
 );
 
-export const ENFORCE_SUBSCRIPTION =
+export const BETA_MODE = true;
+
+// This release does not activate billing or infer rights from a declared email.
+export const ENFORCE_SUBSCRIPTION = !BETA_MODE &&
   process.env.NEXT_PUBLIC_ENFORCE_SUBSCRIPTION === "true";
 
 export const hasSupabaseEnvironment = Boolean(

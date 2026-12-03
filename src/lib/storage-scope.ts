@@ -19,10 +19,9 @@ export function migrationStorageKey(userId: string) {
 }
 
 export function readScopedRecord<T>(storage: StorageLike, key: string): T | null {
-  const raw = storage.getItem(key);
-  if (!raw) return null;
-
   try {
+    const raw = storage.getItem(key);
+    if (!raw) return null;
     return JSON.parse(raw) as T;
   } catch {
     return null;
@@ -69,6 +68,26 @@ export interface GuestState<T = unknown> {
   version: 1;
   active: T | null;
   claims: GuestRecord<T>[];
+}
+
+/** Read-only lookup for reservations from older versions. Active guest data
+ * is never attributed to an account without the new explicit import flow. */
+export function legacyClaimsForUser(userId: string, guest: unknown, migration: unknown): unknown[] {
+  if (!userId || userId === "guest") return [];
+  const candidates: unknown[] = [migration];
+  if (guest && typeof guest === "object" && !Array.isArray(guest)) {
+    if ("claims" in guest && Array.isArray(guest.claims)) candidates.push(...guest.claims);
+    else candidates.push(guest);
+  }
+  const found: unknown[] = [];
+  const seen = new Set<string>();
+  for (const candidate of candidates) {
+    if (!candidate || typeof candidate !== "object" || Array.isArray(candidate)) continue;
+    if (!("claimedBy" in candidate) || candidate.claimedBy !== userId || !("data" in candidate)) continue;
+    const signature = JSON.stringify(candidate.data);
+    if (!seen.has(signature)) { seen.add(signature); found.push(candidate.data); }
+  }
+  return found;
 }
 
 function isGuestState<T>(

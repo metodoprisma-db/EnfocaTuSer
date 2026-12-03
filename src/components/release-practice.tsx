@@ -1,9 +1,11 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { Check, ChevronLeft, ChevronRight, HeartHandshake, Play, RotateCcw, Save } from "lucide-react";
+import { Check, ChevronLeft, ChevronRight, Download, HeartHandshake, Play, RotateCcw, Save } from "lucide-react";
 
 import { useAppState } from "@/context/app-state";
+import { useDeviceDraft } from "@/components/use-device-draft";
+import { conserveDraft, downloadDraft } from "@/lib/draft-io";
 
 const emotions = ["Calma", "Alegría", "Miedo", "Tristeza", "Enfado", "Culpa", "Vergüenza", "Desánimo", "Inquietud", "Otra", "Aún no lo sé"];
 const bodyPlaces = ["Pecho", "Garganta", "Estómago", "Cabeza", "Espalda", "Mandíbula", "Todo el cuerpo", "Otro lugar", "No sé dónde la siento"];
@@ -28,11 +30,35 @@ const initialDraft: PracticeDraft = {
   intensityAfter: 5,
   releaseNote: "",
 };
+const emptyPracticeDraft = JSON.stringify(initialDraft);
+
+function parsePracticeDraft(raw: string): PracticeDraft {
+  try {
+    const value = JSON.parse(raw) as Partial<PracticeDraft>;
+    const score = (input: unknown) => typeof input === "number" && Number.isInteger(input) && input >= 0 && input <= 10 ? input : 5;
+    return {
+      feeling: typeof value.feeling === "string" ? value.feeling : "",
+      intensityBefore: score(value.intensityBefore),
+      situation: typeof value.situation === "string" ? value.situation : "",
+      bodyPlace: typeof value.bodyPlace === "string" ? value.bodyPlace : "",
+      thoughtsReleased: Array.isArray(value.thoughtsReleased) ? value.thoughtsReleased.filter((item): item is string => typeof item === "string") : [],
+      intensityAfter: score(value.intensityAfter),
+      releaseNote: typeof value.releaseNote === "string" ? value.releaseNote : "",
+    };
+  } catch {
+    return initialDraft;
+  }
+}
 
 export function ReleasePractice() {
-  const { actions } = useAppState();
+  const { actions, state } = useAppState();
   const [step, setStep] = useState(0);
-  const [draft, setDraft] = useState<PracticeDraft>(initialDraft);
+  const deviceDraft = useDeviceDraft(`enfoca-tu-ser:practice-draft:${state.user?.id ?? "guest"}`, emptyPracticeDraft);
+  const draft = parsePracticeDraft(deviceDraft.value);
+  const setDraft = (next: PracticeDraft | ((current: PracticeDraft) => PracticeDraft)) => deviceDraft.update(JSON.stringify(typeof next === "function" ? next(draft) : next));
+  const [saving, setSaving] = useState(false);
+  const savingRef = useRef(false);
+  const [saveError, setSaveError] = useState("");
   const [seconds, setSeconds] = useState(40);
   const [breathing, setBreathing] = useState(false);
   const timerRef = useRef<ReturnType<typeof setInterval> | null>(null);
@@ -77,10 +103,23 @@ export function ReleasePractice() {
     }));
   };
 
-  const finish = () => {
+  const finish = async () => {
+    if (savingRef.current || !deviceDraft.ready) return;
     stopBreathing();
-    actions.savePractice(draft);
-    setStep(4);
+    if (draft.situation.length > 5000 || draft.releaseNote.length > 5000) {
+      setSaveError("Cada texto admite hasta 5.000 caracteres. Descarga el borrador completo antes de acortarlo.");
+      return;
+    }
+    savingRef.current = true;
+    setSaving(true);
+    const result = await conserveDraft(() => actions.savePractice(draft), () => deviceDraft.clear(deviceDraft.value));
+    if (!deviceDraft.isCurrent()) { savingRef.current = false; setSaving(false); return; }
+    if (result.saved) setStep(4);
+    setSaveError(result.saved
+      ? result.draftRemoved ? "" : "Tu pausa se guardó, pero no pudimos retirar el borrador de este dispositivo."
+      : "No pudimos conservar tu pausa. Tus respuestas siguen aquí. Puedes reintentar o descargar el borrador antes de salir.");
+    savingRef.current = false;
+    setSaving(false);
   };
 
   const restart = () => {
@@ -89,6 +128,7 @@ export function ReleasePractice() {
     setSeconds(40);
     setBreathing(false);
     setStep(0);
+    setSaveError("");
   };
 
   const titles = [
@@ -137,7 +177,7 @@ export function ReleasePractice() {
           <>
             <div className="field">
               <label htmlFor="situation">¿Quieres escribir qué pasó? (opcional)</label>
-              <textarea id="situation" value={draft.situation} onChange={(event) => setDraft({ ...draft, situation: event.target.value })} placeholder="Hoy pasó..." />
+              <textarea id="situation" value={draft.situation} maxLength={5000} disabled={!deviceDraft.ready || saving} onChange={(event) => setDraft({ ...draft, situation: event.target.value })} placeholder="Hoy pasó..." />
             </div>
             <div className="field" style={{ marginTop: 24 }}>
               <span className="field-label">¿En qué parte del cuerpo la notas?</span>
@@ -183,7 +223,7 @@ export function ReleasePractice() {
             </div>
             <div className="field" style={{ marginTop: 24 }}>
               <label htmlFor="release-note">Algo que quieras recordar (opcional)</label>
-              <textarea id="release-note" value={draft.releaseNote} onChange={(event) => setDraft({ ...draft, releaseNote: event.target.value })} placeholder="Hoy noté... / Ahora necesito..." />
+              <textarea id="release-note" value={draft.releaseNote} maxLength={5000} disabled={!deviceDraft.ready || saving} onChange={(event) => setDraft({ ...draft, releaseNote: event.target.value })} placeholder="Hoy noté... / Ahora necesito..." />
             </div>
             <div className="field" style={{ marginTop: 24 }}>
               <span className="field-label">¿Cuánto la notas al terminar?</span>
@@ -200,7 +240,7 @@ export function ReleasePractice() {
           <div>
             <div className="stat-icon"><Check size={22} /></div>
             <p>
-              Tu pausa ya está en Mi diario. Allí puedes volver a leer lo que elegiste conservar. Gracias por tomarte este tiempo para ti.
+              Tu pausa está guardada en este dispositivo y puedes leerla en Mi diario. El estado de sincronización indica si llegó a tu cuenta. Gracias por tomarte este tiempo para ti.
             </p>
             <button className="button button-secondary" type="button" onClick={restart}><RotateCcw size={17} /> Hacer otra pausa</button>
           </div>
@@ -214,10 +254,13 @@ export function ReleasePractice() {
                 Continuar <ChevronRight size={18} />
               </button>
             ) : (
-              <button className="button button-primary" type="button" onClick={finish}><Save size={18} /> Conservar esta pausa en Mi diario</button>
+              <button className="button button-primary" type="button" onClick={finish} disabled={!deviceDraft.ready || saving}><Save size={18} /> {saving ? "Conservando..." : "Conservar esta pausa en Mi diario"}</button>
             )}
           </div>
         ) : null}
+        {step < 4 && deviceDraft.value !== emptyPracticeDraft ? <p className="draft-status" role="status">{deviceDraft.durable ? deviceDraft.conflicted ? "Otra pestaña cambió el borrador. Conservamos tu versión por separado; se incluirá en la exportación." : "Borrador guardado en este dispositivo" : "Tus respuestas solo están en pantalla. No pudimos guardar el borrador; descárgalo antes de salir."}</p> : null}
+        {saveError ? <p className="helper-text" role="status">{saveError}</p> : null}
+        {deviceDraft.value !== emptyPracticeDraft ? <button className="button button-quiet" type="button" onClick={() => downloadDraft(JSON.stringify(draft, null, 2))}><Download size={16} /> Descargar este borrador</button> : null}
       </section>
 
       <aside className="breath-panel">

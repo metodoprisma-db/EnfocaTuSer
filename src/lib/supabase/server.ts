@@ -2,8 +2,9 @@ import { createServerClient } from "@supabase/ssr";
 import { cookies } from "next/headers";
 
 import { hasSupabaseEnvironment } from "@/lib/constants";
+import { authResponseHeaders, remembersSession, REMEMBER_SESSION_COOKIE, sessionCookieOptions } from "@/lib/session-policy";
 
-export async function createSupabaseServerClient() {
+export async function createSupabaseServerClient(responseHeaders?: Headers) {
   if (!hasSupabaseEnvironment) {
     return null;
   }
@@ -18,10 +19,16 @@ export async function createSupabaseServerClient() {
         getAll() {
           return cookieStore.getAll();
         },
-        setAll(cookiesToSet) {
+        setAll(cookiesToSet, headers) {
+          Object.entries(authResponseHeaders(headers)).forEach(([name, value]) => responseHeaders?.set(name, value));
           try {
             cookiesToSet.forEach(({ name, value, options }) => {
-              cookieStore.set(name, value, options);
+              cookieStore.set(name, value, sessionCookieOptions(
+                options,
+                remembersSession(cookieStore.get(REMEMBER_SESSION_COOKIE)?.value),
+                process.env.NODE_ENV === "production",
+                value,
+              ));
             });
           } catch {
             // Un Server Component no puede escribir cookies.

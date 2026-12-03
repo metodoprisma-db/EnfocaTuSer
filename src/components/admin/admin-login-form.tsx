@@ -1,18 +1,22 @@
 "use client";
 
-import { useState, type FormEvent } from "react";
+import { useRef, useState, type FormEvent } from "react";
 import Image from "next/image";
-import { useRouter } from "next/navigation";
+import { Turnstile } from "@marsidev/react-turnstile";
 import { ArrowRight, LockKeyhole } from "lucide-react";
 
 import { ASSETS, hasSupabaseEnvironment } from "@/lib/constants";
 import { getBrowserSupabaseClient } from "@/lib/supabase/client";
+import { clearGuestAccess, rememberSession } from "@/lib/session-browser";
 
 export function AdminLoginForm({ initialError = "" }: { initialError?: string }) {
-  const router = useRouter();
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [loading, setLoading] = useState(false);
+  const [captchaToken, setCaptchaToken] = useState("");
+  const [captchaCycle, setCaptchaCycle] = useState(0);
+  const working = useRef(false);
+  const turnstileKey = process.env.NEXT_PUBLIC_TURNSTILE_SITE_KEY?.trim() ?? "";
   const [message, setMessage] = useState(
     initialError === "forbidden"
       ? "Esta cuenta no tiene acceso al panel de administración."
@@ -21,21 +25,32 @@ export function AdminLoginForm({ initialError = "" }: { initialError?: string })
 
   const submit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
+    if (working.current) return;
     setMessage("");
     const client = getBrowserSupabaseClient();
     if (!client) {
       setMessage("Configura Supabase para habilitar el acceso administrativo.");
       return;
     }
+    if (turnstileKey && !captchaToken) {
+      setMessage("Completa la verificación de seguridad para continuar.");
+      return;
+    }
 
+    working.current = true;
     setLoading(true);
+    try {
+    rememberSession(false);
     const { error: signInError } = await client.auth.signInWithPassword({
-      email,
+      email: email.trim(),
       password,
+      options: { captchaToken },
     });
     if (signInError) {
       setLoading(false);
       setMessage("Revisa el correo y la contraseña.");
+      setCaptchaToken("");
+      setCaptchaCycle((cycle) => cycle + 1);
       return;
     }
 
@@ -60,8 +75,14 @@ export function AdminLoginForm({ initialError = "" }: { initialError?: string })
       return;
     }
 
-    router.replace("/admin");
-    router.refresh();
+    clearGuestAccess();
+    window.location.replace("/admin");
+    } catch {
+      setMessage("No pudimos verificar la sesión. Revisa tu conexión y vuelve a intentarlo.");
+    } finally {
+      working.current = false;
+      setLoading(false);
+    }
   };
 
   return (
@@ -93,7 +114,15 @@ export function AdminLoginForm({ initialError = "" }: { initialError?: string })
               required
             />
           </div>
-          <button className="button button-primary" type="submit" disabled={loading || !hasSupabaseEnvironment}>
+          {turnstileKey ? <Turnstile
+            key={captchaCycle}
+            siteKey={turnstileKey}
+            options={{ theme: "light", language: "es" }}
+            onSuccess={setCaptchaToken}
+            onExpire={() => setCaptchaToken("")}
+            onError={() => { setCaptchaToken(""); setMessage("No pudimos cargar la verificación de seguridad. Recarga la página o consulta al equipo."); }}
+          /> : null}
+          <button className="button button-primary" type="submit" disabled={loading || !hasSupabaseEnvironment || Boolean(turnstileKey && !captchaToken)}>
             {loading ? "Verificando..." : "Entrar al panel"} <ArrowRight size={18} />
           </button>
         </form>

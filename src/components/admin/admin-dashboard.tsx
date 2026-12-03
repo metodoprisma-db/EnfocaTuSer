@@ -1,8 +1,7 @@
 "use client";
 
-import { useCallback, useEffect, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 import Image from "next/image";
-import { useRouter } from "next/navigation";
 import {
   BellRing,
   CalendarClock,
@@ -18,6 +17,9 @@ import {
 
 import { ASSETS } from "@/lib/constants";
 import { getBrowserSupabaseClient } from "@/lib/supabase/client";
+import { AdminMfa } from "@/components/admin/admin-mfa";
+import { adminRequestKey, completeAdminRequest, pendingAdminRequest } from "@/lib/admin-request";
+import { clearGuestAccess } from "@/lib/session-browser";
 
 interface DashboardStats {
   total_users: number;
@@ -41,6 +43,7 @@ interface AdminUser {
   subscription_status: string;
   access_until: string;
   last_active_date: string | null;
+  created_at: string;
 }
 
 interface AdminAnnouncement {
@@ -70,7 +73,6 @@ function localDatetimeValue(date = new Date()) {
 }
 
 export function AdminDashboard() {
-  const router = useRouter();
   const [stats, setStats] = useState(emptyStats);
   const [users, setUsers] = useState<AdminUser[]>([]);
   const [announcements, setAnnouncements] = useState<AdminAnnouncement[]>([]);
@@ -85,16 +87,45 @@ export function AdminDashboard() {
   const [isActive, setIsActive] = useState(true);
   const [startsAt, setStartsAt] = useState(localDatetimeValue);
   const [endsAt, setEndsAt] = useState("");
+  const [mfaVerified, setMfaVerified] = useState(false);
+  const [mutating, setMutating] = useState(false);
+  const mutationInFlight = useRef(false);
+  const actorRef = useRef<string | null>(null);
+  const userCursor = useRef<{ createdAt: string; id: string } | null>(null);
+  const [hasMoreUsers, setHasMoreUsers] = useState(false);
+  const searchApplied = useRef("");
 
-  const loadDashboard = useCallback(async (userSearch = "") => {
+  const verifiedClient = async () => {
+    const client = getBrowserSupabaseClient();
+    if (!client) throw new Error("ADMIN_NOT_CONFIGURED");
+    const identity = await client.auth.getUser();
+    const level = await client.auth.mfa.getAuthenticatorAssuranceLevel();
+    if (identity.error || !identity.data.user || identity.data.user.id !== actorRef.current || level.error || level.data.currentLevel !== "aal2") {
+      setMfaVerified(false);
+      throw new Error("ADMIN_MFA_REQUIRED");
+    }
+    return { client, actor: identity.data.user.id };
+  };
+
+  const loadDashboard = useCallback(async (userSearch = "", append = false) => {
     const client = getBrowserSupabaseClient();
     if (!client) return;
     setLoading(true);
     setMessage("");
-
+    try {
+    const auth = await client.auth.getUser();
+    if (auth.error || !auth.data.user) throw new Error("ADMIN_SESSION_REQUIRED");
+    if (actorRef.current && actorRef.current !== auth.data.user.id) {
+      setUsers([]);
+      setStats(emptyStats);
+      window.location.replace("/admin/login");
+      return;
+    }
+    actorRef.current = auth.data.user.id;
+    const cursor = append && searchApplied.current === userSearch ? userCursor.current : null;
     const [statsResult, usersResult, announcementsResult] = await Promise.all([
       client.rpc("admin_get_dashboard_stats"),
-      client.rpc("admin_list_users", { p_search: userSearch }),
+      client.rpc("beta_admin_list_users", { p_search: userSearch, p_limit: 50, p_before_created_at: cursor?.createdAt ?? null, p_before_id: cursor?.id ?? null }),
       client
         .from("app_announcements")
         .select("id,title,message,cta_label,cta_url,variant,is_active,starts_at,ends_at,created_at")
@@ -109,9 +140,19 @@ export function AdminDashboard() {
     }
 
     setStats((statsResult.data?.[0] as DashboardStats | undefined) ?? emptyStats);
-    setUsers((usersResult.data as AdminUser[] | null) ?? []);
+    const page = (usersResult.data as AdminUser[] | null) ?? [];
+    setUsers((current) => cursor ? [...current, ...page.filter((item) => !current.some((known) => known.id === item.id))] : page);
+    const last = page.at(-1);
+    userCursor.current = last ? { createdAt: last.created_at, id: last.id } : null;
+    setHasMoreUsers(page.length === 50);
+    searchApplied.current = userSearch;
     setAnnouncements((announcementsResult.data as AdminAnnouncement[] | null) ?? []);
     setLoading(false);
+    } catch {
+      setMessage("No pudimos cargar el panel. Comprueba la conexión y vuelve a iniciar sesión si el acceso terminó.");
+    } finally {
+      setLoading(false);
+    }
   }, []);
 
   useEffect(() => {
@@ -124,11 +165,30 @@ export function AdminDashboard() {
     };
   }, [loadDashboard]);
 
-  const createAnnouncement = async (event: FormEvent<HTMLFormElement>) => {
-    event.preventDefault();
+  useEffect(() => {
     const client = getBrowserSupabaseClient();
     if (!client) return;
+    const { data } = client.auth.onAuthStateChange((event, session) => {
+      if (!actorRef.current || event === "INITIAL_SESSION") return;
+      if (!session || session.user.id !== actorRef.current) {
+        setUsers([]);
+        setStats(emptyStats);
+        setAnnouncements([]);
+        setMfaVerified(false);
+        window.location.replace("/admin/login");
+      }
+    });
+    return () => data.subscription.unsubscribe();
+  }, []);
+
+  const createAnnouncement = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    if (mutationInFlight.current) return;
+    mutationInFlight.current = true;
+    setMutating(true);
     setMessage("");
+    try {
+    const { client } = await verifiedClient();
     const { error } = await client.from("app_announcements").insert({
       title: title.trim(),
       message: announcementMessage.trim(),
@@ -140,7 +200,7 @@ export function AdminDashboard() {
       ends_at: endsAt ? new Date(endsAt).toISOString() : null,
     });
     if (error) {
-      setMessage(error.message);
+      setMessage("No pudimos guardar el anuncio. Comprueba la verificación en dos pasos y vuelve a intentarlo.");
       return;
     }
     setTitle("");
@@ -150,48 +210,90 @@ export function AdminDashboard() {
     setEndsAt("");
     setMessage("Anuncio guardado.");
     await loadDashboard(search);
+    } catch {
+      setMessage("No pudimos verificar la operación. Comprueba tu sesión y el segundo factor.");
+    } finally {
+      mutationInFlight.current = false;
+      setMutating(false);
+    }
   };
 
   const toggleAnnouncement = async (announcement: AdminAnnouncement) => {
-    const client = getBrowserSupabaseClient();
-    if (!client) return;
+    if (mutationInFlight.current) return;
+    mutationInFlight.current = true;
+    setMutating(true);
+    try {
+    const { client } = await verifiedClient();
     const { error } = await client
       .from("app_announcements")
       .update({ is_active: !announcement.is_active })
       .eq("id", announcement.id);
     if (error) {
-      setMessage(error.message);
+      setMessage("No pudimos actualizar el anuncio. Comprueba tu sesión y el segundo factor.");
       return;
     }
     await loadDashboard(search);
+    } catch {
+      setMessage("No pudimos verificar la operación. Comprueba tu sesión y el segundo factor.");
+    } finally {
+      mutationInFlight.current = false;
+      setMutating(false);
+    }
   };
 
   const updateAccess = async (
     userId: string,
     values: { plan?: string; days?: number; role?: string },
   ) => {
-    const client = getBrowserSupabaseClient();
-    if (!client) return;
+    if (mutationInFlight.current) return;
+    mutationInFlight.current = true;
+    setMutating(true);
     setMessage("");
-    const { error } = await client.rpc("admin_update_user_access", {
-      p_target_user_id: userId,
-      p_plan_type: values.plan ?? null,
-      p_add_days: values.days ?? null,
-      p_new_role: values.role ?? null,
-    });
-    if (error) {
-      setMessage(error.message);
-      return;
+    try {
+      const { client, actor } = await verifiedClient();
+      if (!navigator.locks) throw new Error("ADMIN_LOCKS_UNAVAILABLE");
+      const key = adminRequestKey(actor, { userId, plan: values.plan ?? null, days: values.days ?? null, role: values.role ?? null });
+      await navigator.locks.request(key, { ifAvailable: true }, async (lock) => {
+        if (!lock) {
+          setMessage("Otra pestaña está procesando esta misma acción. Espera a que termine.");
+          return;
+        }
+        // A failed or lost response retains this ID across reloads. The RPC
+        // returns its stored result when this exact action is retried.
+        const requestId = pendingAdminRequest(window.localStorage, key, () => crypto.randomUUID());
+        const { error } = await client.rpc("beta_admin_update_user_access", {
+          p_target_user_id: userId,
+          p_plan_type: values.plan ?? null,
+          p_add_days: values.days ?? null,
+          p_new_role: values.role ?? null,
+          p_request_id: requestId,
+          p_actor_id: actor,
+        });
+        if (error) {
+          setMessage("No pudimos confirmar el cambio. Repite la misma acción para reintentar sin sumar días dos veces. Comprueba la sesión y el segundo factor.");
+          return;
+        }
+        completeAdminRequest(window.localStorage, key, requestId);
+        await loadDashboard(search);
+        setMessage("Acceso actualizado.");
+      });
+    } catch {
+      setMessage("No pudimos conservar o confirmar esta operación. No cambies de navegador: revisa la conexión, el almacenamiento y el segundo factor antes de repetir la misma acción.");
+    } finally {
+      mutationInFlight.current = false;
+      setMutating(false);
     }
-    setMessage("Acceso actualizado.");
-    await loadDashboard(search);
   };
 
   const signOut = async () => {
     const client = getBrowserSupabaseClient();
-    await client?.auth.signOut();
-    router.replace("/admin/login");
-    router.refresh();
+    const result = await client?.auth.signOut({ scope: "local" });
+    if (result?.error) {
+      setMessage("No pudimos cerrar la sesión. Revisa la conexión y vuelve a intentarlo.");
+      return;
+    }
+    clearGuestAccess();
+    window.location.replace("/admin/login");
   };
 
   const metricCards = [
@@ -222,6 +324,7 @@ export function AdminDashboard() {
         </div>
 
         {message ? <p className="admin-message" role="status">{message}</p> : null}
+        <AdminMfa onVerified={setMfaVerified} />
 
         <section className="admin-metrics" aria-label="Métricas globales">
           {metricCards.map(({ label, value, icon: Icon }) => (
@@ -244,20 +347,20 @@ export function AdminDashboard() {
             <form className="admin-form" onSubmit={createAnnouncement}>
               <div className="field">
                 <label htmlFor="announcement-title">Título</label>
-                <input id="announcement-title" value={title} onChange={(event) => setTitle(event.target.value)} required />
+                <input id="announcement-title" maxLength={200} value={title} onChange={(event) => setTitle(event.target.value)} required />
               </div>
               <div className="field">
                 <label htmlFor="announcement-message">Mensaje</label>
-                <textarea id="announcement-message" value={announcementMessage} onChange={(event) => setAnnouncementMessage(event.target.value)} required />
+                <textarea id="announcement-message" maxLength={5000} value={announcementMessage} onChange={(event) => setAnnouncementMessage(event.target.value)} required />
               </div>
               <div className="admin-form-grid">
                 <div className="field">
                   <label htmlFor="cta-label">Texto del enlace</label>
-                  <input id="cta-label" value={ctaLabel} onChange={(event) => setCtaLabel(event.target.value)} />
+                  <input id="cta-label" maxLength={120} value={ctaLabel} onChange={(event) => setCtaLabel(event.target.value)} />
                 </div>
                 <div className="field">
                   <label htmlFor="cta-url">URL del enlace</label>
-                  <input id="cta-url" type="url" value={ctaUrl} onChange={(event) => setCtaUrl(event.target.value)} />
+                  <input id="cta-url" type="url" maxLength={2000} value={ctaUrl} onChange={(event) => setCtaUrl(event.target.value)} />
                 </div>
                 <div className="field">
                   <label htmlFor="announcement-variant">Estilo</label>
@@ -280,7 +383,7 @@ export function AdminDashboard() {
                 <input type="checkbox" checked={isActive} onChange={(event) => setIsActive(event.target.checked)} />
                 <span>Publicar como activo</span>
               </label>
-              <button className="button button-primary" type="submit"><Plus size={17} /> Crear anuncio</button>
+              <button className="button button-primary" type="submit" disabled={!mfaVerified || mutating}><Plus size={17} /> Crear anuncio</button>
             </form>
 
             <div className="announcement-admin-list">
@@ -292,7 +395,7 @@ export function AdminDashboard() {
                     <p>{announcement.message}</p>
                     <small>{announcement.variant} · {announcement.starts_at ? new Date(announcement.starts_at).toLocaleString("es") : "Sin fecha inicial"}</small>
                   </div>
-                  <button className="button button-secondary" type="button" onClick={() => toggleAnnouncement(announcement)}>
+                  <button className="button button-secondary" type="button" disabled={!mfaVerified || mutating} onClick={() => toggleAnnouncement(announcement)}>
                     {announcement.is_active ? "Desactivar" : "Activar"}
                   </button>
                 </article>
@@ -310,7 +413,7 @@ export function AdminDashboard() {
             <form className="admin-search" onSubmit={(event) => { event.preventDefault(); void loadDashboard(search); }}>
               <label className="sr-only" htmlFor="user-search">Buscar por nombre o correo</label>
               <input id="user-search" type="search" value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Nombre o correo" />
-              <button className="button button-secondary" type="submit"><Search size={17} /> Buscar</button>
+              <button className="button button-secondary" type="submit" disabled={loading}><Search size={17} /> Buscar</button>
             </form>
           </div>
 
@@ -342,10 +445,10 @@ export function AdminDashboard() {
                     <td data-label="Acciones">
                       <div className="admin-actions">
                         {[7, 30, 60, 90].map((days) => (
-                          <button key={days} type="button" onClick={() => updateAccess(item.id, { plan: "promo_pass", days })}>+{days} días</button>
+                          <button key={days} type="button" disabled={!mfaVerified || mutating} onClick={() => updateAccess(item.id, { plan: "promo_pass", days })}>+{days} días</button>
                         ))}
-                        <button type="button" onClick={() => updateAccess(item.id, { plan: "lifetime" })}>Vitalicio</button>
-                        {item.role !== "admin" ? <button type="button" onClick={() => updateAccess(item.id, { role: "admin" })}>Hacer admin</button> : null}
+                        <button type="button" disabled={!mfaVerified || mutating} onClick={() => updateAccess(item.id, { plan: "lifetime" })}>Vitalicio</button>
+                        {item.role !== "admin" ? <button type="button" disabled={!mfaVerified || mutating} onClick={() => updateAccess(item.id, { role: "admin" })}>Hacer admin</button> : null}
                       </div>
                     </td>
                   </tr>
@@ -353,6 +456,7 @@ export function AdminDashboard() {
               </tbody>
             </table>
             {loading ? <p className="admin-loading">Actualizando datos...</p> : null}
+            {hasMoreUsers ? <button type="button" className="button button-secondary" disabled={loading} onClick={() => void loadDashboard(searchApplied.current, true)}>Cargar más usuarias</button> : null}
           </div>
         </section>
       </div>

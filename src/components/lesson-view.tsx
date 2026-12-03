@@ -1,14 +1,16 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import Link from "next/link";
-import { ArrowLeft, ArrowRight, BookHeart, Check, Gift, Headphones, LockKeyhole, Save, Sparkles } from "lucide-react";
+import { ArrowLeft, ArrowRight, BookHeart, Check, Download, Gift, Headphones, LockKeyhole, Save, Sparkles } from "lucide-react";
 
 import { GiftCard } from "@/components/gift-card";
 import { IntegrationInvitation, formatLocalMoment } from "@/components/integration-invitation";
 import { JourneyAssessment, JourneyComparison } from "@/components/journey-assessment";
 import { useAppState } from "@/context/app-state";
 import { lessonDraftKey } from "@/lib/draft-storage";
+import { conserveDraft, downloadDraft } from "@/lib/draft-io";
+import { useDeviceDraft } from "@/components/use-device-draft";
 import type { CatalogItem } from "@/types/app";
 
 export function LessonView({ item }: { item: CatalogItem }) {
@@ -25,35 +27,13 @@ export function LessonView({ item }: { item: CatalogItem }) {
     () => lessonDraftKey(identity, item.kind, item.index),
     [identity, item.index, item.kind],
   );
-  const [reflection, setReflection] = useState("");
-  const [loadedDraftKey, setLoadedDraftKey] = useState<string | null>(null);
+  const draft = useDeviceDraft(draftKey);
+  const reflection = draft.value;
   const [saved, setSaved] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [saveError, setSaveError] = useState("");
+  const savingRef = useRef(false);
   const [reviewingCompleted, setReviewingCompleted] = useState(false);
-
-  useEffect(() => {
-    let active = true;
-    queueMicrotask(() => {
-      if (!active) return;
-      setReflection(window.localStorage.getItem(draftKey) ?? "");
-      setLoadedDraftKey(draftKey);
-    });
-    return () => {
-      active = false;
-    };
-  }, [draftKey]);
-
-  useEffect(() => {
-    if (loadedDraftKey !== draftKey) return;
-    if (reflection) window.localStorage.setItem(draftKey, reflection);
-    else window.localStorage.removeItem(draftKey);
-  }, [draftKey, loadedDraftKey, reflection]);
-
-  useEffect(() => {
-    if (!reflection.trim()) return;
-    const protectDraft = (event: BeforeUnloadEvent) => event.preventDefault();
-    window.addEventListener("beforeunload", protectDraft);
-    return () => window.removeEventListener("beforeunload", protectDraft);
-  }, [reflection]);
 
   if (item.kind === "discovery" && !meta.initialAssessment) {
     return (
@@ -121,13 +101,23 @@ export function LessonView({ item }: { item: CatalogItem }) {
     );
   }
 
-  const saveReflection = () => {
+  const saveReflection = async () => {
     const clean = reflection.trim();
-    if (!clean) return;
-    actions.addJournalEntry({ entryType: item.kind, itemIndex: item.index, title: item.title, content: clean });
-    setSaved(true);
-    setReflection("");
-    window.localStorage.removeItem(draftKey);
+    if (!clean || savingRef.current || !draft.ready) return;
+    if (clean.length > 20000) {
+      setSaveError("La nota admite hasta 20.000 caracteres. Puedes descargar el texto completo antes de acortarlo.");
+      return;
+    }
+    savingRef.current = true;
+    setSaving(true);
+    const result = await conserveDraft(() => actions.addJournalEntry({ entryType: item.kind, itemIndex: item.index, title: item.title, content: clean }), () => draft.clear(draft.value));
+    if (!draft.isCurrent()) { savingRef.current = false; setSaving(false); return; }
+    setSaved(result.saved);
+    setSaveError(result.saved
+      ? result.draftRemoved ? "" : "La nota se guardó, pero no pudimos retirar el borrador. Conserva una copia antes de volver a guardarlo."
+      : "No pudimos conservar la nota. Tu texto sigue aquí. Puedes reintentar o descargarlo antes de salir.");
+    savingRef.current = false;
+    setSaving(false);
   };
 
   return (
@@ -171,7 +161,19 @@ export function LessonView({ item }: { item: CatalogItem }) {
           <section className="lesson-block"><span className="eyebrow">Preguntas para reflexionar</span><h2>Escúchate</h2><p className="helper-text">Elige una pregunta que tenga sentido para ti. Puedes pensar la respuesta o escribirla más abajo.</p><ul className="prompt-list">{item.prompts.map((prompt) => <li key={prompt}>{prompt}</li>)}</ul></section>
           <section className="lesson-block lesson-gesture"><span className="eyebrow">{item.durationLabel}</span><h2>Paso a paso</h2><p>{item.action}</p><ol className="exercise-steps">{item.actionSteps.map((step) => <li key={step}>{step}</li>)}</ol><p className="helper-text">La duración es aproximada. Puedes hacerlo a tu ritmo y parar cuando quieras.</p></section>
 
-          <section className="lesson-block lesson-journal"><span className="eyebrow"><BookHeart size={15} /> Escribir es opcional</span><h2>¿Quieres escribir una nota para ti?</h2><p className="helper-text">Escribe lo que quieras recordar. Para leerlo después en Mi diario, pulsa «Conservar en Mi diario». Mientras escribes, se conserva un borrador en este dispositivo.</p><div className="field"><label htmlFor="lesson-reflection">Una nota para ti</label><textarea id="lesson-reflection" value={reflection} onChange={(event) => { setReflection(event.target.value); setSaved(false); }} placeholder="Hoy noté... / Me gustaría recordar..." /></div><div className="button-row"><button className="button button-secondary" type="button" onClick={saveReflection} disabled={!reflection.trim()}><Save size={17} /> Conservar en Mi diario</button>{reflection.trim() ? <span className="draft-status">Borrador conservado en este dispositivo</span> : null}{saved ? <span className="completed-badge"><Check size={14} /> Tu nota ya está en Mi diario</span> : null}</div></section>
+          <section className="lesson-block lesson-journal">
+            <span className="eyebrow"><BookHeart size={15} /> Escribir es opcional</span>
+            <h2>¿Quieres escribir una nota para ti?</h2>
+            <p className="helper-text">Escribe lo que quieras recordar. Para leerlo después en Mi diario, pulsa «Conservar en Mi diario». Mientras escribes, intentamos conservar un borrador en este dispositivo; debajo puedes ver su estado.</p>
+            <div className="field"><label htmlFor="lesson-reflection">Una nota para ti</label><textarea id="lesson-reflection" value={reflection} maxLength={20000} disabled={!draft.ready || saving} onChange={(event) => { draft.update(event.target.value); setSaved(false); setSaveError(""); }} placeholder="Hoy noté... / Me gustaría recordar..." /></div>
+            <div className="button-row">
+              <button className="button button-secondary" type="button" onClick={saveReflection} disabled={!draft.ready || !reflection.trim() || saving}><Save size={17} /> {saving ? "Conservando..." : "Conservar en Mi diario"}</button>
+              {reflection.trim() ? <span className="draft-status" role="status">{draft.durable ? draft.conflicted ? "Conservamos tu versión por separado porque otra pestaña cambió el borrador. Se incluirá en la exportación." : "Borrador conservado en este dispositivo" : "Solo está en pantalla. No pudimos guardar el borrador; descárgalo antes de salir."}</span> : null}
+              {saved ? <span className="completed-badge" role="status"><Check size={14} /> Tu nota está guardada en este dispositivo. Revisa arriba el estado de sincronización.</span> : null}
+              {reflection.trim() ? <button className="button button-quiet" type="button" onClick={() => downloadDraft(`${item.title}\n\n${reflection}`)}><Download size={16} /> Descargar este borrador</button> : null}
+            </div>
+            {saveError ? <p className="helper-text" role="status">{saveError}</p> : null}
+          </section>
         </article>
 
         <aside className="lesson-aside">

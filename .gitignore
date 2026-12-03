@@ -27,3 +27,8 @@ pnpm-debug.log*
 
 # typescript
 *.tsbuildinfo
+
+# Local verification artifacts
+/playwright-report/
+/test-results/
+/supabase/.temp/
