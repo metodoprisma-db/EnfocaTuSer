@@ -2,6 +2,8 @@
 
 17 de noviembre de 2026. Estado: implementación local preparada; no desplegada.
 
+Actualización del 3 de diciembre de 2026: ver [la continuación y sincronización con GitHub](./SINCRONIZACION_2026-12-03.md). Se conserva esta entrega como registro histórico. La continuación añade comprobación de sesión antes de mostrar caché privado y actualiza `cross-spawn` a 7.1.2. La consulta actual de SCA reporta cero vulnerabilidades; reemplaza el pendiente de dependencias del 17 de noviembre para esta versión. Las verificaciones productivas y la autorización de publicación continúan pendientes.
+
 ## Base y preservación
 
 - Rama: `fix/beta-externa-2026-11-17`.

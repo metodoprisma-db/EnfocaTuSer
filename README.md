@@ -5,6 +5,7 @@ Aplicación de acompañamiento emocional con Next.js, React, TypeScript y Supaba
 Esta rama prepara una **beta externa sin cobros**. El código y las migraciones requieren revisión y aplicación en staging antes de habilitarla. No se modificó infraestructura remota.
 
 - [Entrega, trazabilidad, pruebas y checklist de beta](./BETA_ENTREGA.md).
+- [Reconciliación local y GitHub del 3 de diciembre](./SINCRONIZACION_2026-12-03.md).
 - [Migraciones, permisos y reversión de base de datos](./supabase/BETA.md).
 - [Preflight de solo lectura](./supabase/beta-preflight.sql).
 
@@ -74,12 +75,14 @@ PWA instalable y avisos con la aplicación abierta. No se ofrece arranque frío 
 
 **Mis datos y sesión** diferencia reiniciar recorrido, borrar contenido y eliminar cuenta. Incluye exportación completa, copia disponible en el navegador, revisión de conflictos, recuperación de datos anteriores y salida local o global.
 
-La cuenta requiere sesión validada antes de mostrar datos. Al salir se vacía la memoria y se conservan pendientes por UUID para reautenticarse en la misma cuenta. Las copias del navegador no están cifradas; usar un perfil propio en dispositivos compartidos.
+La cuenta requiere identidad validada por Auth y sesión vigente comprobada por `beta_sync_status` antes de abrir la copia privada del navegador. Un JWT reconocido por Auth no basta si su sesión fue revocada. Sin conexión para verificarla, se conserva la copia y se mantiene oculta. Al salir se vacía la memoria y se conservan pendientes por UUID para reautenticarse en la misma cuenta. Las copias del navegador no están cifradas; usar un perfil propio en dispositivos compartidos.
 
 La importación invitada requiere confirmación, permite continuar sin importar, conserva el origen hasta verificar datos y borradores y archiva la fuente en la cuenta. Las claves heredadas no se consumen al abrir registro. Los detalles y límites están en [BETA_ENTREGA.md](./BETA_ENTREGA.md).
 
 ## Publicación y reversión
 
 No se desplegó, hizo merge, aplicó SQL ni contrató un servicio. Antes de publicar: staging aislado, pruebas reales de Auth/RLS, restauración de backup, soporte y privacidad definidos y revisión manual de migraciones.
+
+`vercel.json` deshabilita los despliegues automáticos únicamente para `fix/beta-externa-2026-11-17`. Permite respaldar y revisar esta rama en GitHub sin publicar un Preview. La regla no bloquea otras ramas ni un despliegue manual; publicar sigue requiriendo autorización explícita y SQL compatible.
 
 La reversión conserva IndexedDB, recibos, épocas y tombstones. Detener escrituras y publicar una versión compatible o de solo lectura; no restaurar el frontend anterior con sus permisos amplios. Ver el plan completo en [supabase/BETA.md](./supabase/BETA.md).

@@ -37,6 +37,7 @@ import { writeGuestRecord } from "@/lib/storage-scope";
 import { selectOperationBatch } from "@/lib/operation-batch";
 import { assessmentArchiveParts } from "@/lib/assessment-archive";
 import { getBrowserSupabaseClient } from "@/lib/supabase/client";
+import { verifyAccountSession } from "@/lib/supabase/account-session";
 import {
   loadCurrentAnnouncement,
   syncDataWithSupabase,
@@ -320,18 +321,7 @@ export function AppStateProvider({
     if (!currentUser || !client) return;
     const identity = currentUser.id;
     const task = withSyncLock(identity, async () => {
-      const {data: authData, error} = await client.auth.getUser();
-      if (error || authData.user?.id !== identity) {
-        if (identityRef.current === identity) {
-          identityRef.current = "locked";
-          userRef.current = null;
-          dataRef.current = createEmptyData();
-          setData(dataRef.current);
-          setHydrated(false);
-          window.location.replace("/login?reason=session");
-        }
-        throw new Error("Tu sesión necesita volver a validarse. Inicia sesión para continuar.");
-      }
+      await verifyAccountSession(client, identity);
       if (identityRef.current === identity) verifiedIdentityRef.current = identity;
       if (identityRef.current === identity) setSyncStatus("connecting");
       for (let round = 0; round < 30; round++) {
@@ -430,6 +420,7 @@ export function AppStateProvider({
       const generation = ++sessionGeneration.current;
       // Hide the previous identity before any asynchronous storage/network work.
       setHydrated(false);
+      verifiedIdentityRef.current = null;
       const identity = nextUser?.id ?? "guest";
       identityRef.current = identity;
       userRef.current = nextUser;
@@ -439,6 +430,12 @@ export function AppStateProvider({
       setMessage("");
       syncingRef.current = null;
       try {
+        if (nextUser) {
+          if (!client) throw new Error("No pudimos conectar con tu cuenta.");
+          await verifyAccountSession(client, identity);
+          if (!active || generation !== sessionGeneration.current) return;
+          verifiedIdentityRef.current = identity;
+        }
         let seed = createEmptyData();
         try { seed = nextUser ? readUserData(nextUser.id) : readGuestData(); } catch (error) { setMessage(error instanceof Error ? error.message : "No pudimos leer la copia anterior del navegador. No la hemos eliminado."); }
         let legacyClaims: AppData[] = [];
@@ -464,11 +461,18 @@ export function AppStateProvider({
           setRhythmResumed(presence.resumed);
         }
         setHydrated(true);
-      } catch {
+      } catch (error) {
         if (active && generation === sessionGeneration.current) {
           setSyncStatus("error");
-          setMessage("El almacenamiento est? bloqueado o lleno. Puedes escribir, pero no confirmar un guardado. Conserva una copia antes de salir.");
-          setHydrated(true);
+          if (nextUser) {
+            setMessage("No pudimos validar la sesión o abrir tu copia guardada. Vuelve a iniciar sesión en esta cuenta. Tus datos locales se conservan.");
+            if (error && typeof error === "object" && "code" in error && ["28000", "PGRST301", "PGRST302"].includes(String(error.code))) {
+              window.location.replace("/login?reason=session");
+            }
+          } else {
+            setMessage("El almacenamiento está bloqueado o lleno. Puedes escribir, pero no confirmar un guardado. Conserva una copia antes de salir.");
+            setHydrated(true);
+          }
         }
       }
     };
@@ -481,7 +485,9 @@ export function AppStateProvider({
       await connect(authData.user);
       void loadCurrentAnnouncement(client).then((value) => { if (active) setAnnouncement(value); }).catch(() => {});
     };
-    void initialize();
+    void initialize().catch(() => {
+      if (active) setMessage("No pudimos validar tu sesión. Revisa la conexión y vuelve a iniciar sesión. Tus datos locales se conservan.");
+    });
     const subscription = client?.auth.onAuthStateChange((event, session) => {
       if (event === "INITIAL_SESSION" || event === "TOKEN_REFRESHED") return;
       if (!session && userRef.current) {
